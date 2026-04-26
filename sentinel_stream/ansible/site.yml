@@ -1,0 +1,74 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+#  Sentinel-Stream  •  Ansible Master Playbook
+#  Orchestrates all deployment roles in order.
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: "Validate prerequisites"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Ensure required variables are defined
+      assert:
+        that:
+          - image_tag is defined
+          - docker_hub_user is defined
+          - vault_addr is defined
+        fail_msg: >
+          Missing required extra-vars. Pass:
+          --extra-vars "image_tag=<sha> docker_hub_user=<user> vault_addr=<url>"
+
+- name: "Phase 1 — Fetch secrets from HashiCorp Vault"
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: vault
+
+- name: "Phase 2 — Ensure Docker & kubectl tooling is present"
+  hosts: control_nodes
+  become: true
+  gather_facts: true
+  roles:
+    - role: docker
+
+- name: "Phase 3 — Deploy application to Kubernetes (KinD)"
+  hosts: control_nodes
+  gather_facts: false
+  roles:
+    - role: kubernetes
+
+- name: "Phase 4 — Configure monitoring (ELK stack)"
+  hosts: control_nodes
+  gather_facts: false
+  roles:
+    - role: monitoring
+
+- name: "Phase 5 — Verify deployment health"
+  hosts: control_nodes
+  gather_facts: false
+  tasks:
+    - name: Wait for rollout to complete
+      command: >
+        kubectl rollout status deployment/sentinel-api
+        -n sentinel --timeout=120s
+      register: rollout_status
+      changed_when: false
+
+    - name: Check API health endpoint
+      uri:
+        url: "http://localhost:8000/health"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: health_check
+      retries: 5
+      delay: 10
+      until: health_check.status == 200
+
+    - name: Print deployment summary
+      debug:
+        msg: >
+          ✅ Sentinel-Stream deployed successfully.
+          Image: {{ docker_hub_user }}/sentinel-stream:{{ image_tag }}
+          API Health: {{ health_check.json.status }}
+          Scans processed: {{ health_check.json.scans_processed }}

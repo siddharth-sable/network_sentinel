@@ -1,0 +1,91 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+#  Role: monitoring  •  Deploy ELK Stack to KinD via Kubernetes manifests
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: Set kubeconfig environment fact
+  set_fact:
+    kubectl_env:
+      KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+
+- name: Create monitoring namespace
+  command: >
+    kubectl create namespace monitoring --dry-run=client -o yaml
+    | kubectl apply -f -
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Apply Elasticsearch StatefulSet
+  command: kubectl apply -f k8s/elk/elasticsearch.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Wait for Elasticsearch to be ready
+  command: >
+    kubectl rollout status statefulset/elasticsearch
+    -n monitoring --timeout=180s
+  environment: "{{ kubectl_env }}"
+  register: es_status
+  changed_when: false
+
+- name: Apply Logstash Deployment and ConfigMap
+  command: kubectl apply -f k8s/elk/logstash.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Apply Kibana Deployment
+  command: kubectl apply -f k8s/elk/kibana.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Wait for Kibana to be ready
+  command: >
+    kubectl rollout status deployment/kibana
+    -n monitoring --timeout=180s
+  environment: "{{ kubectl_env }}"
+  register: kibana_status
+  changed_when: false
+
+- name: Configure Kibana index patterns via API
+  uri:
+    url: "http://localhost:5601/api/saved_objects/index-pattern/sentinel-logs-*"
+    method: POST
+    body_format: json
+    headers:
+      kbn-xsrf: "true"
+      Content-Type: "application/json"
+    body:
+      attributes:
+        title: "sentinel-logs-*"
+        timeFieldName: "@timestamp"
+    status_code: [200, 409]   # 409 = already exists, that's fine
+  register: kibana_index_pattern
+  retries: 5
+  delay: 15
+  until: kibana_index_pattern.status in [200, 409]
+  ignore_errors: true
+
+- name: Configure Kibana scan-results index pattern
+  uri:
+    url: "http://localhost:5601/api/saved_objects/index-pattern/sentinel-scans-*"
+    method: POST
+    body_format: json
+    headers:
+      kbn-xsrf: "true"
+      Content-Type: "application/json"
+    body:
+      attributes:
+        title: "sentinel-scans-*"
+        timeFieldName: "@timestamp"
+    status_code: [200, 409]
+  ignore_errors: true
+
+- name: Display monitoring stack status
+  command: kubectl get pods,svc -n monitoring
+  environment: "{{ kubectl_env }}"
+  register: monitoring_status
+  changed_when: false
+
+- name: Show monitoring pods
+  debug:
+    msg: "{{ monitoring_status.stdout_lines }}"

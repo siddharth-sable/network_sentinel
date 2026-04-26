@@ -1,0 +1,121 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+#  Role: docker  •  Ensure Docker, kubectl, and KinD are installed
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: Install required system packages
+  apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+      - python3-pip
+    state: present
+    update_cache: true
+
+- name: Add Docker GPG key
+  apt_key:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    state: present
+
+- name: Add Docker repository
+  apt_repository:
+    repo: >
+      deb [arch=amd64]
+      https://download.docker.com/linux/ubuntu
+      {{ ansible_distribution_release }} stable
+    state: present
+    filename: docker
+
+- name: Install Docker CE
+  apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+  notify: restart docker
+
+- name: Ensure Docker service is enabled and running
+  service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Add deploy user to docker group
+  user:
+    name: "{{ ansible_user }}"
+    groups: docker
+    append: true
+
+- name: Install kubectl
+  get_url:
+    url: "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl"
+    dest: /usr/local/bin/kubectl
+    mode: "0755"
+    checksum: "sha256:7c3807c9f2f4f3f2a4c3f8f2cfa5e57571c4c534f8c0a5b5d4f0c5a3f5b7c3d4"
+
+- name: Verify kubectl installation
+  command: kubectl version --client --short
+  register: kubectl_version
+  changed_when: false
+
+- name: Display kubectl version
+  debug:
+    msg: "{{ kubectl_version.stdout }}"
+
+- name: Install KinD binary
+  get_url:
+    url: "https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64"
+    dest: /usr/local/bin/kind
+    mode: "0755"
+
+- name: Verify KinD installation
+  command: kind version
+  register: kind_version
+  changed_when: false
+
+- name: Display KinD version
+  debug:
+    msg: "{{ kind_version.stdout }}"
+
+- name: Install Python Kubernetes client (for Ansible k8s module)
+  pip:
+    name:
+      - kubernetes>=29.0.0
+      - openshift>=0.13.2
+    executable: pip3
+
+- name: Check if KinD cluster already exists
+  command: kind get clusters
+  register: existing_clusters
+  changed_when: false
+
+- name: Create KinD cluster from config
+  command: kind create cluster --config k8s/kind-cluster.yml --name {{ kind_cluster_name }}
+  when: kind_cluster_name not in existing_clusters.stdout
+  register: cluster_create
+
+- name: Export kubeconfig for the KinD cluster
+  command: kind get kubeconfig --name {{ kind_cluster_name }}
+  register: kubeconfig_raw
+  changed_when: false
+
+- name: Write kubeconfig
+  copy:
+    content: "{{ kubeconfig_raw.stdout }}"
+    dest: "{{ ansible_env.HOME }}/.kube/config"
+    mode: "0600"
+
+- name: Install metrics-server for HPA support
+  command: >
+    kubectl apply -f
+    https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+  environment:
+    KUBECONFIG: "{{ ansible_env.HOME }}/.kube/config"
+  changed_when: true

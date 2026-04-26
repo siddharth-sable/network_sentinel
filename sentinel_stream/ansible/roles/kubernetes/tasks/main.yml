@@ -1,0 +1,94 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+#  Role: kubernetes  •  Deploy Sentinel-Stream to KinD via rolling update
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: Set kubeconfig environment fact
+  set_fact:
+    kubectl_env:
+      KUBECONFIG: "{{ kubeconfig_path | default(ansible_env.HOME + '/.kube/config') }}"
+
+- name: Create sentinel namespace
+  command: kubectl apply -f k8s/namespace.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Apply NetworkPolicy and RBAC
+  command: kubectl apply -f k8s/vault-secret.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Patch deployment manifest with current image tag
+  replace:
+    path: k8s/deployment.yml
+    regexp: 'DOCKER_HUB_USERNAME/sentinel-stream:IMAGE_TAG'
+    replace: "{{ docker_hub_user }}/sentinel-stream:{{ image_tag }}"
+
+- name: Apply Kubernetes Service
+  command: kubectl apply -f k8s/service.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Apply Kubernetes Deployment (rolling update)
+  command: kubectl apply -f k8s/deployment.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+  register: deploy_result
+
+- name: Force rolling restart if image tag unchanged (idempotent redeploy)
+  command: >
+    kubectl rollout restart deployment/sentinel-api -n sentinel
+  environment: "{{ kubectl_env }}"
+  when: "'unchanged' in deploy_result.stdout"
+  changed_when: true
+
+- name: Annotate deployment with pipeline metadata
+  command: >
+    kubectl annotate deployment sentinel-api
+    -n sentinel
+    --overwrite
+    deployment.sentinel/git-sha="{{ image_tag }}"
+    deployment.sentinel/deployed-by="ansible"
+    deployment.sentinel/deployed-at="{{ ansible_date_time.iso8601 }}"
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Wait for rolling update to complete
+  command: >
+    kubectl rollout status deployment/sentinel-api
+    -n sentinel
+    --timeout=180s
+  environment: "{{ kubectl_env }}"
+  register: rollout_status
+  changed_when: false
+
+- name: Apply Horizontal Pod Autoscaler
+  command: kubectl apply -f k8s/hpa.yml
+  environment: "{{ kubectl_env }}"
+  changed_when: true
+
+- name: Verify all pods are Running
+  command: >
+    kubectl get pods -n sentinel
+    -l app=sentinel-api
+    -o jsonpath='{.items[*].status.phase}'
+  environment: "{{ kubectl_env }}"
+  register: pod_phases
+  changed_when: false
+  retries: 10
+  delay: 10
+  until: "'Pending' not in pod_phases.stdout and 'Unknown' not in pod_phases.stdout"
+
+- name: Display running pods
+  command: kubectl get pods,svc,hpa -n sentinel
+  environment: "{{ kubectl_env }}"
+  register: k8s_status
+  changed_when: false
+
+- name: Show cluster state
+  debug:
+    msg: "{{ k8s_status.stdout_lines }}"
+
+- name: Display rollout status
+  debug:
+    msg: "{{ rollout_status.stdout }}"

@@ -1,0 +1,55 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: sentinel-api-hpa
+  namespace: sentinel
+  labels:
+    app: sentinel-api
+    app.kubernetes.io/name: sentinel-stream
+    app.kubernetes.io/component: hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: sentinel-api
+
+  # ── Pod count bounds ───────────────────────────────────────────────────────
+  minReplicas: 2
+  maxReplicas: 10
+
+  # ── Scaling metrics ────────────────────────────────────────────────────────
+  metrics:
+    # CPU-based scaling: scale out when average CPU > 60%
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+
+    # Memory-based scaling: scale out when average memory > 200Mi
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: AverageValue
+          averageValue: "200Mi"
+
+  # ── Scale-down behaviour: cautious (wait 5 min, reduce by 1 pod at a time) ─
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300   # wait 5 min of low usage before shrinking
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 30    # react quickly to traffic spikes
+      policies:
+        - type: Percent
+          value: 100                    # double pod count in one step
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+      selectPolicy: Max                 # use whichever policy adds more pods

@@ -1,0 +1,35 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: sentinel-cluster
+
+# ── Cluster networking ────────────────────────────────────────────────────────
+networking:
+  podSubnet: "10.244.0.0/16"
+  serviceSubnet: "10.96.0.0/12"
+
+# ── Node topology ─────────────────────────────────────────────────────────────
+nodes:
+  # Control plane
+  - role: control-plane
+    image: kindest/node:v1.30.0
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      - containerPort: 30080    # NodePort for sentinel-api
+        hostPort: 8000
+        listenAddress: "0.0.0.0"
+        protocol: TCP
+      - containerPort: 30601    # NodePort for Kibana (ELK)
+        hostPort: 5601
+        listenAddress: "0.0.0.0"
+        protocol: TCP
+
+  # Worker nodes
+  - role: worker
+    image: kindest/node:v1.30.0
+  - role: worker
+    image: kindest/node:v1.30.0

@@ -1,0 +1,92 @@
+---
+# ─────────────────────────────────────────────────────────────────────────────
+#  Role: vault  •  Fetch secrets from HashiCorp Vault
+# ─────────────────────────────────────────────────────────────────────────────
+
+- name: Check Vault is reachable
+  uri:
+    url: "{{ vault_addr }}/v1/sys/health"
+    method: GET
+    status_code: [200, 429, 472, 473]
+    timeout: 10
+  register: vault_health
+  failed_when: vault_health.status not in [200, 429, 472, 473]
+
+- name: Authenticate to Vault (AppRole)
+  uri:
+    url: "{{ vault_addr }}/v1/auth/approle/login"
+    method: POST
+    body_format: json
+    body:
+      role_id: "{{ vault_role_id | default(lookup('env', 'VAULT_ROLE_ID')) }}"
+      secret_id: "{{ vault_secret_id | default(lookup('env', 'VAULT_SECRET_ID')) }}"
+    status_code: 200
+  register: vault_auth
+  no_log: true
+
+- name: Set Vault client token fact
+  set_fact:
+    vault_client_token: "{{ vault_auth.json.auth.client_token }}"
+  no_log: true
+
+- name: Read Docker Hub credentials from Vault
+  uri:
+    url: "{{ vault_addr }}/v1/secret/data/sentinel/dockerhub"
+    method: GET
+    headers:
+      X-Vault-Token: "{{ vault_client_token }}"
+    status_code: 200
+  register: dockerhub_secret
+  no_log: true
+
+- name: Set Docker Hub credential facts
+  set_fact:
+    dockerhub_username: "{{ dockerhub_secret.json.data.data.username }}"
+    dockerhub_password: "{{ dockerhub_secret.json.data.data.password }}"
+  no_log: true
+
+- name: Read Kubernetes config from Vault
+  uri:
+    url: "{{ vault_addr }}/v1/secret/data/sentinel/kubeconfig"
+    method: GET
+    headers:
+      X-Vault-Token: "{{ vault_client_token }}"
+    status_code: 200
+  register: kubeconfig_secret
+  no_log: true
+
+- name: Write kubeconfig to ephemeral tempfile
+  tempfile:
+    state: file
+    suffix: ".kubeconfig"
+  register: kubeconfig_tmpfile
+
+- name: Populate kubeconfig
+  copy:
+    content: "{{ kubeconfig_secret.json.data.data.config }}"
+    dest: "{{ kubeconfig_tmpfile.path }}"
+    mode: "0600"
+  no_log: true
+
+- name: Export KUBECONFIG for subsequent plays
+  set_fact:
+    kubeconfig_path: "{{ kubeconfig_tmpfile.path }}"
+
+- name: Create Kubernetes dockerhub image-pull secret
+  command: >
+    kubectl create secret docker-registry dockerhub-secret
+    --docker-server=https://index.docker.io/v1/
+    --docker-username={{ dockerhub_username }}
+    --docker-password={{ dockerhub_password }}
+    --namespace={{ k8s_namespace }}
+    --dry-run=client -o yaml
+  register: dockerhub_k8s_secret_yaml
+  changed_when: false
+  no_log: true
+
+- name: Apply Docker Hub image-pull secret to cluster
+  command: kubectl apply -f -
+  args:
+    stdin: "{{ dockerhub_k8s_secret_yaml.stdout }}"
+  environment:
+    KUBECONFIG: "{{ kubeconfig_path }}"

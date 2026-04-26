@@ -1,0 +1,124 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-pipeline
+  namespace: monitoring
+data:
+  sentinel.conf: |
+    input {
+      tcp {
+        port  => 5000
+        codec => json_lines
+        tags  => ["sentinel-api"]
+      }
+      beats {
+        port => 5044
+        tags => ["k8s-logs"]
+      }
+    }
+
+    filter {
+      if [timestamp] {
+        date {
+          match  => ["timestamp", "ISO8601"]
+          target => "@timestamp"
+        }
+      }
+      if [event_type] == "scan_result" {
+        mutate {
+          add_field => {
+            "[@metadata][index_prefix]" => "sentinel-scans"
+          }
+        }
+        ruby {
+          code => "
+            s = event.get('summary') || {}
+            score = (s['critical'] || 0) * 100 +
+                    (s['high']     || 0) *  75 +
+                    (s['medium']   || 0) *  40 +
+                    (s['low']      || 0) *  10
+            event.set('threat_score', score)
+          "
+        }
+      }
+      if [path] == "/health" or [path] == "/metrics" {
+        drop {}
+      }
+      mutate { remove_field => ["@version"] }
+    }
+
+    output {
+      elasticsearch {
+        hosts => ["elasticsearch:9200"]
+        index => "%{[@metadata][index_prefix]:sentinel-logs}-%{+YYYY.MM.dd}"
+      }
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+  namespace: monitoring
+  labels:
+    app: logstash
+    app.kubernetes.io/component: logstash
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: logstash
+  template:
+    metadata:
+      labels:
+        app: logstash
+    spec:
+      containers:
+        - name: logstash
+          image: docker.elastic.co/logstash/logstash:8.13.0
+          ports:
+            - containerPort: 5000
+              name: tcp-input
+            - containerPort: 5044
+              name: beats
+            - containerPort: 9600
+              name: monitoring
+          env:
+            - name: LS_JAVA_OPTS
+              value: "-Xmx256m -Xms256m"
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "512Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: pipeline-config
+              mountPath: /usr/share/logstash/pipeline
+          livenessProbe:
+            httpGet:
+              path: /_node/stats
+              port: 9600
+            initialDelaySeconds: 90
+            periodSeconds: 30
+      volumes:
+        - name: pipeline-config
+          configMap:
+            name: logstash-pipeline
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: monitoring
+spec:
+  selector:
+    app: logstash
+  ports:
+    - name: tcp-input
+      port: 5000
+      targetPort: 5000
+    - name: beats
+      port: 5044
+      targetPort: 5044

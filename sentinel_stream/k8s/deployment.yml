@@ -1,0 +1,123 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-api
+  namespace: sentinel
+  labels:
+    app: sentinel-api
+    version: "1.0.0"
+    app.kubernetes.io/name: sentinel-stream
+    app.kubernetes.io/component: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sentinel-api
+  # ── Rolling update strategy (zero-downtime) ────────────────────────────────
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1        # one extra pod while updating
+      maxUnavailable: 0  # never remove a pod before a new one is Ready
+  template:
+    metadata:
+      labels:
+        app: sentinel-api
+        version: "1.0.0"
+      annotations:
+        # Force pod restart when secret changes
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sentinel-role"
+    spec:
+      # ── Security context ─────────────────────────────────────────────────
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+
+      # ── Anti-affinity: spread pods across nodes ───────────────────────────
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values: ["sentinel-api"]
+                topologyKey: "kubernetes.io/hostname"
+
+      containers:
+        - name: sentinel-api
+          image: DOCKER_HUB_USERNAME/sentinel-stream:IMAGE_TAG   # substituted by Ansible
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              name: http
+              protocol: TCP
+
+          # ── Environment ────────────────────────────────────────────────────
+          env:
+            - name: LOG_LEVEL
+              value: "info"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+
+          # ── Resource limits ────────────────────────────────────────────────
+          # Required for HPA CPU-based scaling
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+
+          # ── Probes ─────────────────────────────────────────────────────────
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+            timeoutSeconds: 5
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 3
+
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            failureThreshold: 30
+            periodSeconds: 5
+
+          # ── Security ───────────────────────────────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+          volumeMounts:
+            - name: tmp-dir
+              mountPath: /tmp
+
+      volumes:
+        - name: tmp-dir
+          emptyDir: {}
+
+      # ── Image pull secret for private Docker Hub repo ─────────────────────
+      imagePullSecrets:
+        - name: dockerhub-secret
+
+      terminationGracePeriodSeconds: 30

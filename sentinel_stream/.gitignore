@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+.venv/
+venv/
+
+# Secrets — NEVER commit these
+.vault-creds
+*.kubeconfig
+kubeconfig
+*.pem
+*.key
+*.crt
+secrets.yml
+vault-token
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Docker
+*.tar
+
+# Test artifacts
+test-results.xml
+trivy-report.txt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Ansible
+ansible/roles/*/files/*.yml
+*.retry
+
+# Terraform (if added later)
+*.tfstate
+*.tfstate.backup
+.terraform/
